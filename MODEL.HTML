@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Salem Junction - Satellite Map with Voice Directions</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<style>
+  #map { height: 100vh; width: 100%; }
+  .control-box {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: #fff;
+    padding: 10px;
+    border-radius: 6px;
+    z-index: 1000;
+  }
+  .instructions {
+    max-height: 200px;
+    overflow-y: auto;
+    margin-top: 5px;
+  }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div class="control-box">
+  <label>From:</label>
+  <select id="from">
+    <option value="P1">Platform 1</option>
+    <option value="P2">Platform 2</option>
+    <option value="P3">Platform 3</option>
+    <option value="P4">Platform 4</option>
+    <option value="P5">Platform 5</option>
+    <option value="P6">Platform 6</option>
+  </select>
+  <br>
+  <label>To:</label>
+  <select id="to">
+    <option value="Restroom1">Restroom 1</option>
+    <option value="Restroom2">Restroom 2</option>
+    <option value="FoodCourt">Food Court</option>
+    <option value="Police">Police Booth</option>
+    <option value="Exit">Exit / Parking</option>
+  </select>
+  <br><br>
+  <button onclick="findPath()">Find Path</button>
+  <div class="instructions" id="instructions"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+// Initialize map
+var map = L.map('map').setView([11.6714, 78.1132], 18);
+
+// Satellite layer (Esri)
+L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    attribution: 'Tiles © Esri',
+    maxZoom: 22
+}).addTo(map);
+
+// --- Nodes: platforms + facilities ---
+var nodes = {
+  P1: [11.6718, 78.1130],
+  P2: [11.6717, 78.1132],
+  P3: [11.6716, 78.1134],
+  P4: [11.6715, 78.1136],
+  P5: [11.6714, 78.1138],
+  P6: [11.6713, 78.1140],
+  Restroom1: [11.6715, 78.1133],
+  Restroom2: [11.6712, 78.1135],
+  FoodCourt: [11.6712, 78.1137],
+  Police: [11.6715, 78.1129],
+  Exit: [11.6720, 78.1134]
+};
+
+// Draw text-only labels
+for (let key in nodes){
+  L.marker(nodes[key], {icon: L.divIcon({className: 'text-label', html: key, iconSize: [0,0]})}).addTo(map);
+}
+
+// --- Graph edges ---
+function distance(a,b){ return map.distance(nodes[a], nodes[b]); }
+
+var edges = {
+  P1:{P2:distance("P1","P2"),Police:distance("P1","Police")},
+  P2:{P1:distance("P2","P1"),P3:distance("P2","P3"),Restroom1:distance("P2","Restroom1")},
+  P3:{P2:distance("P3","P2"),P4:distance("P3","P4"),FoodCourt:distance("P3","FoodCourt")},
+  P4:{P3:distance("P4","P3"),P5:distance("P4","P5")},
+  P5:{P4:distance("P5","P4"),P6:distance("P5","P6"),Restroom2:distance("P5","Restroom2")},
+  P6:{P5:distance("P6","P5"),Exit:distance("P6","Exit")},
+  Restroom1:{P2:distance("Restroom1","P2")},
+  Restroom2:{P5:distance("Restroom2","P5")},
+  FoodCourt:{P3:distance("FoodCourt","P3")},
+  Police:{P1:distance("Police","P1")},
+  Exit:{P6:distance("Exit","P6")}
+};
+
+// --- Dijkstra shortest path ---
+function dijkstra(start,end){
+  let dist={},prev={},pq=new Set(Object.keys(nodes));
+  for(let v of pq){ dist[v]=Infinity; }
+  dist[start]=0;
+
+  while(pq.size){
+    let u=[...pq].reduce((a,b)=>dist[a]<dist[b]?a:b);
+    pq.delete(u);
+    if(u===end) break;
+
+    for(let v in edges[u]){
+      let alt=dist[u]+edges[u][v];
+      if(alt<dist[v]){ dist[v]=alt; prev[v]=u; }
+    }
+  }
+  let path=[],u=end;
+  while(u){ path.unshift(u); u=prev[u]; }
+  return path;
+}
+
+// --- Calculate turn instructions ---
+function getTurnInstructions(path){
+  let instructions=[];
+  for(let i=0;i<path.length-1;i++){
+    let a=nodes[path[i]];
+    let b=nodes[path[i+1]];
+    let angle = Math.atan2(b[0]-a[0],b[1]-a[1])*180/Math.PI;
+    let turn='Go straight';
+    if(angle>30) turn='Turn right';
+    else if(angle<-30) turn='Turn left';
+    instructions.push(turn+' from '+path[i]+' to '+path[i+1]);
+  }
+  return instructions;
+}
+
+// --- Voice guidance ---
+function speak(text){
+  if('speechSynthesis' in window){
+    let msg=new SpeechSynthesisUtterance(text);
+    window.speechSynthesis.speak(msg);
+  }
+}
+
+var pathLayer;
+function findPath(){
+  if(pathLayer){ map.removeLayer(pathLayer); }
+  var from=document.getElementById("from").value;
+  var to=document.getElementById("to").value;
+  var path=dijkstra(from,to);
+  var coords=path.map(p=>nodes[p]);
+
+  pathLayer=L.polyline(coords,{color:'red',weight:5}).addTo(map);
+  map.fitBounds(pathLayer.getBounds());
+
+  // Turn instructions
+  let instructions=getTurnInstructions(path);
+  document.getElementById('instructions').innerHTML=instructions.join('<br>');
+  speak('Starting navigation. '+instructions.join('. '));
+}
+</script>
+
+</body>
+</html>
